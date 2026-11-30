@@ -286,7 +286,7 @@ def lasso_pvalues(data: Any, *, lambda_: float = 0.1) -> dict[int, float]:
 
 
 def lasso_test(data: Any, *, alpha: float = 0.05, lambda_: float = 0.1) -> set[int]:
-    """Return non-rejected predictor indices (p-value > alpha), as requested."""
+    """Return non-rejected predictor indices (p-value > alpha)."""
     if not 0 < alpha < 1:
         raise ValueError("alpha must be strictly between 0 and 1.")
     return {j for j, p in lasso_pvalues(data, lambda_=lambda_).items() if p > alpha}
