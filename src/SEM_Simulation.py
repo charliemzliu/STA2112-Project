@@ -410,6 +410,211 @@ def Nonlinear_Gaussian_DO(size, p, Coeff, mean, Variance, target, intervention,
                         intervention, hidden=hidden, functions=Functions)
 
 
+
+def Linear_Gaussian_Noise(
+    size, p, Coeff, mean, Variance, target,
+    Type, Noise, hidden=None
+):
+    """
+    Generate observational and noise-interventional
+    data from a linear Gaussian SEM. More detail see
+    Peter's 2016, 4.2.2. "Sum" coorsponds to adding a
+    independent gussian noise to the existing noise.
+
+    Type = "Sum":
+        Noise = (index, (mean, variance))
+        or a list of such tuples, one per environment.
+
+    Type = "Scale":
+        Noise = a p-dimensional scaling vector
+        or a list of scaling vectors, one per environment.
+
+    Environment 1 is always observational.
+    Intervention indices use full, 0-based SEM indexing.
+    Interventions on target and hidden nodes are prohibited.
+    """
+
+    coeff, means, noise_sds, target, order = _prepare_sem(
+        p, Coeff, mean, Variance, target
+    )
+
+    hidden = _validate_hidden(p, target, hidden)
+    variances = noise_sds ** 2
+
+    forbidden = set(hidden) | {target}
+    interventions = []
+
+    # --------------------------------------------
+    # 1. Prepare additive noise interventions
+    # --------------------------------------------
+
+    if Type == "Sum":
+
+        # Allow a single intervention tuple
+        if (
+            isinstance(Noise, (tuple, list))
+            and len(Noise) == 2
+            and isinstance(Noise[0], (int, np.integer))
+        ):
+            Noise = [Noise]
+
+        for j, (m, v) in Noise:
+
+            if (
+                not isinstance(j, (int, np.integer))
+                or isinstance(j, (bool, np.bool_))
+                or not 0 <= j < p
+            ):
+                raise ValueError("Invalid intervention index.")
+
+            if j in forbidden:
+                raise ValueError(
+                    "Cannot intervene on target or hidden nodes."
+                )
+
+            if not np.isfinite([m, v]).all() or v < 0:
+                raise ValueError(
+                    "Invalid additive noise parameters."
+                )
+
+            # Each environment starts from the original SEM
+            mean_e = means.copy()
+            var_e = variances.copy()
+
+            mean_e[j] += m
+            var_e[j] += v
+
+            targets = {j} if m != 0 or v != 0 else set()
+
+            interventions.append(
+                (mean_e, var_e, targets)
+            )
+
+    # --------------------------------------------
+    # 2. Prepare multiplicative noise interventions
+    # --------------------------------------------
+
+    elif Type == "Scale":
+
+        scales = np.asarray(Noise, dtype=float)
+
+        # Allow a single scaling vector
+        if scales.ndim == 1:
+            scales = scales.reshape(1, -1)
+
+        if scales.ndim != 2 or scales.shape[1] != p:
+            raise ValueError(
+                "Each scaling vector must have length p."
+            )
+
+        if not np.isfinite(scales).all():
+            raise ValueError("Scaling factors must be finite.")
+
+        for a in scales:
+
+            targets = set(np.flatnonzero(a != 1))
+
+            if targets & forbidden:
+                raise ValueError(
+                    "Cannot intervene on target or hidden nodes."
+                )
+
+            mean_e = a * means
+            var_e = a**2 * variances
+
+            interventions.append(
+                (mean_e, var_e, targets)
+            )
+
+    else:
+        raise ValueError('Type must be "Sum" or "Scale".')
+
+    # --------------------------------------------
+    # 3. Determine sample sizes
+    # --------------------------------------------
+
+    E = len(interventions) + 1
+
+    if isinstance(size, (int, np.integer)):
+        sizes = [_positive_integer(size, "size")] * E
+
+    else:
+        sizes = np.asarray(size, dtype=object)
+
+        if sizes.shape == (E, 1):
+            sizes = sizes[:, 0]
+
+        if sizes.shape != (E,):
+            raise ValueError(
+                f"size must contain {E} entries."
+            )
+
+        sizes = [
+            _positive_integer(n, "size") for n in sizes
+        ]
+
+    # --------------------------------------------
+    # 4. Generate observational data
+    # --------------------------------------------
+
+    z_obs = _simulate(
+        sizes[0], coeff, means, noise_sds, order
+    )
+
+    blocks = {
+        1: _split_target(z_obs, target, hidden)
+    }
+
+    intervention_targets = {1: set()}
+
+    # Map SEM indices to observed predictor indices
+    node_to_column = {
+        node: column
+        for column, node in enumerate(
+            _predictor_nodes(p, target, hidden)
+        )
+    }
+
+    # --------------------------------------------
+    # 5. Generate interventional data
+    # --------------------------------------------
+
+    for e, (mean_e, var_e, targets) in enumerate(
+        interventions, start=2
+    ):
+
+        z_int = _simulate(
+            sizes[e - 1],
+            coeff,
+            mean_e,
+            np.sqrt(var_e),
+            order,
+            environment=e
+        )
+
+        blocks[e] = _split_target(
+            z_int, target, hidden
+        )
+
+        intervention_targets[e] = {
+            node_to_column[j] for j in targets
+        }
+
+    # --------------------------------------------
+    # 6. Return InterventionData
+    # --------------------------------------------
+
+    return InterventionData.from_environment_blocks(
+        blocks,
+        Causals=_causal_indices(coeff, target, hidden),
+        intervention_targets=intervention_targets
+    )
+
+
+
+
+
+
 """                       Work in progress                  """
 
 #def Linear_Gaussian_Noise()
