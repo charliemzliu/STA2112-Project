@@ -297,7 +297,7 @@ def lasso_significant(data: Any, *, alpha: float = 0.05, lambda_: float = 0.1) -
     return set(range(data.p)) - lasso_test(data, alpha=alpha, lambda_=lambda_)
 
 
-def lasso_cv(
+def lasso_oracle(
     data: Any,
     *,
     lambdas: Iterable[float] | None = None,
@@ -357,3 +357,72 @@ def lasso_cv(
     if return_details:
         return selected, best_lambda, scores
     return selected
+
+
+def lasso_cv(
+    data: Any,
+    *,
+    lambdas: Iterable[float] | None = None,
+    random_state: int = 0,
+    return_details: bool = False,
+) -> set[int] | tuple[set[int], float, dict[float, float]]:
+    """Tune pooled Lasso by mean held-out prediction MSE in five-fold CV.
+
+    Standardize using training rows only in each fold. The default candidate
+    grid uses the full-data zero-support penalty threshold, as in lasso_oracle.
+    Supply a fixed grid via lambdas to avoid data-dependent grid construction.
+    Ties favor larger penalties. Refit on all rows after tuning.
+    Does not access data.Causals. With return_details=True, returns
+    (selected, best_lambda, scores), where scores maps penalties to mean MSE.
+    """
+    from sklearn.linear_model import Lasso
+    from sklearn.model_selection import KFold
+    from sklearn.preprocessing import StandardScaler
+
+    X, y = data.get_all(add_intercept=False)
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y, dtype=float).reshape(-1)
+    if len(y) < 5:
+        raise ValueError("Five-fold tuning requires at least five observations.")
+
+    if lambdas is None:
+        if X.shape[1]:
+            X_std = StandardScaler().fit_transform(X)
+            lambda_max = float(np.max(np.abs(X_std.T @ (y - y.mean()))) / len(y))
+        else:
+            lambda_max = 0.0
+        if lambda_max == 0:
+            lambda_max = 1.0
+        grid = lambda_max * np.geomspace(0.001, 1.01, 40)
+    else:
+        grid = np.asarray(list(lambdas), dtype=float)
+    if grid.ndim != 1 or grid.size == 0 or not np.isfinite(grid).all() or np.any(grid <= 0):
+        raise ValueError("lambdas must be a nonempty vector of finite positive penalties.")
+    grid = np.unique(grid)
+
+    losses = {float(penalty): [] for penalty in grid}
+    for train, valid in KFold(n_splits=5, shuffle=True, random_state=random_state).split(X):
+        if X.shape[1] == 0:
+            mse = float(np.mean((y[valid] - y[train].mean()) ** 2))
+            for values in losses.values():
+                values.append(mse)
+            continue
+        scaler = StandardScaler()
+        X_train = scaler.fit_transform(X[train])
+        X_valid = scaler.transform(X[valid])
+        for penalty in losses:
+            model = Lasso(alpha=penalty, fit_intercept=True, max_iter=20000, tol=1e-7)
+            model.fit(X_train, y[train])
+            mse = float(np.mean((y[valid] - model.predict(X_valid)) ** 2))
+            losses[penalty].append(mse)
+
+    scores = {penalty: float(np.mean(values)) for penalty, values in losses.items()}
+    best_lambda = min(scores, key=lambda penalty: (scores[penalty], -penalty))
+    selected = lasso_selection(data, lambda_=best_lambda)
+    if return_details:
+        return selected, best_lambda, scores
+    return selected
+
+
+# Also accept the originally requested spelling.
+lasso_orcale = lasso_oracle
