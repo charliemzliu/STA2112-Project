@@ -213,3 +213,85 @@ def invariant_prediction(
 
     selected = set.intersection(*(set(S) for S in accepted)) if accepted else set()
     return ICPResult(selected, accepted, pvalues, regions, bool(accepted))
+
+
+def _lasso_support(X, y, lambda_):
+    """Nonzero Lasso coefficients, with standardized predictors."""
+    from sklearn.linear_model import Lasso
+    from sklearn.preprocessing import StandardScaler
+
+    if not np.isfinite(lambda_) or lambda_ <= 0:
+        raise ValueError("lambda_ must be finite and strictly positive.")
+    if X.shape[1] == 0:
+        return set()
+    X_std = StandardScaler().fit_transform(X)
+    model = Lasso(alpha=lambda_, fit_intercept=True, max_iter=20000, tol=1e-7)
+    model.fit(X_std, y)
+    return set(map(int, np.flatnonzero(model.coef_ != 0)))
+
+
+def lasso_selection(data: Any, *, lambda_: float = 0.1) -> set[int]:
+    """Ordinary pooled Lasso support (no significance testing)."""
+    X, y = data.get_all(add_intercept=False)
+    return _lasso_support(np.asarray(X, dtype=float), np.asarray(y, dtype=float).reshape(-1), lambda_)
+
+
+def lasso_pvalues(data: Any, *, lambda_: float = 0.1) -> dict[int, float]:
+    """Split-sample post-Lasso p-values for pooled regression associations.
+
+    Split each environment into training and inference samples with a fixed
+    seed. Fit Lasso on the training half and OLS on its selected variables
+    on the independent inference half. Use HC3 standard errors and an
+    approximate t reference distribution, not exact selective Lasso tests.
+    Unselected variables receive 1 by convention (not a computed p-value).
+    Tests refer to the selected regression model, not causal effects.
+    """
+    X, y = data.get_all(add_intercept=False)
+    X, y = np.asarray(X, dtype=float), np.asarray(y, dtype=float).reshape(-1)
+    labels = np.asarray(data.environments)
+    rng = np.random.default_rng(0)
+    train, holdout = [], []
+    for e in data.E:
+        ids = rng.permutation(np.flatnonzero(labels == e))
+        if len(ids) < 2:
+            raise ValueError("Split-sample Lasso needs at least two rows per environment.")
+        cut = len(ids) // 2
+        train.extend(ids[:cut])
+        holdout.extend(ids[cut:])
+
+    selected = sorted(_lasso_support(X[train], y[train], lambda_))
+    pvalues = dict.fromkeys(range(X.shape[1]), 1.0)
+    if not selected:
+        return pvalues
+
+    Z = np.column_stack((np.ones(len(holdout)), X[holdout][:, selected]))
+    response = y[holdout]
+    n, k = Z.shape
+    if n <= k or np.linalg.matrix_rank(Z) != k:
+        raise ValueError("Inference-half OLS needs n > k and full column rank.")
+    Q, R = np.linalg.qr(Z, mode="reduced")
+    beta = np.linalg.solve(R, Q.T @ response)
+    residuals = response - Z @ beta
+    leverage = np.sum(Q**2, axis=1)
+    if np.any(1 - leverage <= 1e-12):
+        raise ValueError("HC3 is undefined for unit-leverage observations.")
+    weights = (residuals / (1 - leverage)) ** 2
+    influence = np.linalg.solve(R, Q.T)
+    se = np.sqrt((influence**2) @ weights)
+    if not np.isfinite(se[1:]).all() or np.any(se[1:] <= 0):
+        raise ValueError("Inference-half standard errors are undefined.")
+    pvals = 2 * stats.t.sf(np.abs(beta[1:] / se[1:]), df=n-k)
+    pvalues.update(zip(selected, map(float, pvals)))
+    return pvalues
+
+
+def lasso_test(data: Any, *, alpha: float = 0.05, lambda_: float = 0.1) -> set[int]:
+    """Return non-rejected predictor indices (p-value > alpha), as requested."""
+    if not 0 < alpha < 1:
+        raise ValueError("alpha must be strictly between 0 and 1.")
+    return {j for j, p in lasso_pvalues(data, lambda_=lambda_).items() if p > alpha}
+
+
+def lasso_significant(data: Any, *, alpha: float = 0.05, lambda_: float = 0.1) -> set[int]:
+    """Return significant predictor indices (p-value <= alpha)."""
+    return set(range(data.p)) - lasso_test(data, alpha=alpha, lambda_=lambda_)
