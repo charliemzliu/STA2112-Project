@@ -173,6 +173,7 @@ class ICPResult:
     pvalues: dict[tuple[int, ...], float]
     confidence_regions: dict[tuple[int, ...], dict[int, tuple[float, float]]]
     any_model_accepted: bool
+    search_complete: bool = True
 
 
 def invariant_prediction(
@@ -182,12 +183,21 @@ def invariant_prediction(
     alpha: float = 0.05,
     max_size: int | None = None,
     compute_ci: bool = True,
+    early_stop: bool | None = None,
 ) -> ICPResult:
-    """Test all specified candidate subsets and intersect non-rejected sets.
+    """Test candidate subsets and intersect non-rejected sets.
 
     max_size=None enumerates all 2**p subsets, as in the original paper.
     Restricting max_size can invalidate the coverage guarantee unless the
     true causal set is known to lie in the enumerated candidate family.
+
+    early_stop defaults to True when compute_ci=False, and False otherwise.
+    If enabled, accepting the empty set terminates the search because the
+    final intersection is necessarily empty. In that case, accepted_sets
+    and pvalues contain only the subsets tested, and search_complete=False
+    indicates that some candidates were skipped. Set early_stop=False to
+    obtain all accepted sets and p-values (e.g. for A-ICP stability ratios).
+    Early stopping is incompatible with complete confidence regions.
     """
     if not (0 < alpha < 1):
         raise ValueError("alpha must be strictly between 0 and 1.")
@@ -198,6 +208,10 @@ def invariant_prediction(
         max_size = data.p
     if not (0 <= max_size <= data.p):
         raise ValueError("max_size must be between 0 and data.p.")
+    if early_stop is None:
+        early_stop = not compute_ci
+    if early_stop and compute_ci:
+        raise ValueError("Set compute_ci=False to enable early stopping.")
 
     accepted = []
     pvalues = {}
@@ -210,6 +224,9 @@ def invariant_prediction(
                 accepted.append(S)
                 if compute_ci:
                     regions[S] = pooled_rectangular_ci(data, S, alpha)
+                if early_stop and not S and max_size > 0:
+                    return ICPResult(set(), accepted, pvalues, regions, True,
+                                     search_complete=False)
 
     selected = set.intersection(*(set(S) for S in accepted)) if accepted else set()
     return ICPResult(selected, accepted, pvalues, regions, bool(accepted))
