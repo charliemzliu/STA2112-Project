@@ -25,6 +25,11 @@ for h in result.history:
     print(h["iteration"], h["intervention"], h["selected"], h["n_tested"])
 ```
 
+To fix the first target, pass `first_intervention=0` (or any valid predictor
+column index) to AICP. The first intervention counts toward T; subsequent
+interventions are chosen by the selected policy. Omitting the argument or
+passing None preserves the random first choice.
+
 Policies use observed predictor-column indices; the simulator handles
 the mapping back to full SEM nodes. Each call to sim(j) generates only the
 new environment, using the original SEM and independent fresh errors.

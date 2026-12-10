@@ -57,6 +57,22 @@ class TestAICP(unittest.TestCase):
                         self.assertEqual(result.data.intervention_targets[h["iteration"]+1],
                                          {h["intervention"]})
 
+    def test_fixed_first_intervention(self):
+        for name in ("E", "R", "ER"):
+            for j in (0, 1):
+                sim = self.simulator([[0,0,0],[2,0,0],[0,2,0]], 1)
+                result = AICP(sim(), sim, policy=name, T=2,
+                              first_intervention=j, random_state=7)
+                self.assertEqual(result.history[0]["intervention"], j)
+                self.assertFalse(result.history[0]["fallback"])
+                self.assertEqual(result.data.intervention_targets[2], {j})
+                self.assertLessEqual(len(result.history), 2)
+                self.assertEqual(result.alpha_t, .05 / 2)
+        for invalid in (-1, 2, True, 0.5):
+            sim = self.simulator([[0,0,0],[2,0,0],[0,2,0]], 1)
+            with self.assertRaisesRegex(ValueError, "first_intervention"):
+                AICP(sim(), sim, T=2, first_intervention=invalid)
+
     def test_candidate_family(self):
         sim = self.simulator([[0,0,0],[2,0,0],[0,2,0]], 1)
         result = AICP(sim(), sim, policy="R", T=2, random_state=1)

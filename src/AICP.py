@@ -23,7 +23,7 @@ class AICPResult:
 
 def AICP(observational_data, simulator, *, policy="ER", T=10, alpha=0.05,
          method="I", adjust=True, prune=True, fallback="random",
-         policy_alpha=None, random_state=None):
+         policy_alpha=None, random_state=None, first_intervention=None):
     """Run up to T interventions; simulator(j) returns one fresh environment.
 
     j is a predictor-column index. Use make_gaussian_environment_simulator
@@ -39,6 +39,9 @@ def AICP(observational_data, simulator, *, policy="ER", T=10, alpha=0.05,
     predictors (as in the reference experiment code), or stop. If pruning
     exhausts all accepted sets, stop with the empty estimate, not the full set.
     policy_alpha defaults to alpha_t and controls only the E/ER screening test.
+    first_intervention optionally fixes the first intervention target (zero-based
+    predictor-column index); None retains the random first choice. Subsequent
+    targets follow the policy. The fixed first intervention counts toward T.
     history has one dict per completed intervention; selected uses predictor
     indices. The observational-only estimate is empty by definition.
     """
@@ -56,6 +59,12 @@ def AICP(observational_data, simulator, *, policy="ER", T=10, alpha=0.05,
         raise ValueError("observational_data must have one environment and predictors.")
     if obs.intervention_targets is not None and obs.intervention_targets[obs.E[0]]:
         raise ValueError("Initial environment must be observational.")
+    if first_intervention is not None:
+        if (not isinstance(first_intervention, (int, np.integer))
+                or isinstance(first_intervention, (bool, np.bool_))
+                or not 0 <= first_intervention < obs.p):
+            raise ValueError("first_intervention must be a valid predictor-column index.")
+        first_intervention = int(first_intervention)
     alpha_t = alpha / T if adjust else alpha
     screen_alpha = alpha_t if policy_alpha is None else policy_alpha
     if not 0 < screen_alpha < 1:
@@ -75,7 +84,7 @@ def AICP(observational_data, simulator, *, policy="ER", T=10, alpha=0.05,
     history = []
     accepted = None
     selected = set()
-    j = agent.first()
+    j = agent.first() if first_intervention is None else first_intervention
     stop_reason = "budget"
     for t in range(1, T + 1):
         used_fallback = j is None
