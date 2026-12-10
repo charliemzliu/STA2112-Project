@@ -162,8 +162,9 @@ def _transform(values, names, child, parent, environment):
 
 
 def _simulate(n, coeff, means, noise_sds, order, do_values=None,
-              functions=None, environment=1):
+              functions=None, environment=1, rng=None):
     """Generate n iid samples of all p structural variables."""
+    rng = np.random if rng is None else rng
     p = len(means)
     z = np.empty((n, p), dtype=float)
     do_values = {} if do_values is None else do_values
@@ -175,7 +176,7 @@ def _simulate(n, coeff, means, noise_sds, order, do_values=None,
             z[:, j] = do_values[j]
         else:
             parents = np.flatnonzero(coeff[j, :] != 0)
-            z[:, j] = means[j] + np.random.normal(0, noise_sds[j], size=n)
+            z[:, j] = means[j] + rng.normal(0, noise_sds[j], size=n)
             if len(parents):
                 if any((j, k) in functions for k in parents):
                     transformed = np.column_stack([
@@ -621,3 +622,70 @@ def Linear_Gaussian_Noise(
 
 
 #def
+
+
+def make_gaussian_environment_simulator(
+    p, Coeff, mean, Variance, target, *, n_obs=200, n_int=200,
+    intervention_type="shift", intervention_mean=2.0,
+    intervention_variance=1.0, hidden=None, Functions=None,
+    random_state=None,
+):
+    """Return sample(j=None), a single-environment Gaussian SEM simulator.
+
+    j=None produces observational data; j is otherwise an observed predictor
+    column index (NOT a full SEM node index). The returned InterventionData
+    has one environment, labeled 1. AICP assigns its accumulated label.
+    Each call uses the original structural equations and fresh noise.
+
+    "shift": add independent N(intervention_mean, intervention_variance)
+        to the target node's structural noise (same semantics as Noise Sum).
+    "do": replace the node by N(intervention_mean, intervention_variance);
+        variance 0 gives a deterministic do intervention.
+    Functions optionally specifies the nonlinear edge transformations used
+    by the existing nonlinear simulator. Statistical validity of a linear
+    ICP test is not implied by nonlinear/hidden-node simulator support.
+    """
+    n_obs = _positive_integer(n_obs, "n_obs")
+    n_int = _positive_integer(n_int, "n_int")
+    coeff, means, noise_sds, target, order = _prepare_sem(
+        p, Coeff, mean, Variance, target
+    )
+    coeff, means, noise_sds = coeff.copy(), means.copy(), noise_sds.copy()
+    hidden = _validate_hidden(len(means), target, hidden)
+    functions = _prepare_functions(coeff, Functions)
+    nodes = _predictor_nodes(len(means), target, hidden)
+    truth = _causal_indices(coeff, target, hidden)
+    if intervention_type not in {"shift", "do"}:
+        raise ValueError("intervention_type must be 'shift' or 'do'.")
+    m, v = float(intervention_mean), float(intervention_variance)
+    if not np.isfinite([m, v]).all() or v < 0:
+        raise ValueError("Intervention mean must be finite and variance nonnegative.")
+    if intervention_type == "shift" and m == 0 and v == 0:
+        raise ValueError("A shift intervention must change the noise distribution.")
+    rng = np.random.default_rng(random_state)
+
+    def sample(j=None):
+        means_e, sds_e = means.copy(), noise_sds.copy()
+        do_values = None
+        targets = set()
+        n = n_obs if j is None else n_int
+        if j is not None:
+            if (not isinstance(j, (int, np.integer))
+                    or isinstance(j, (bool, np.bool_)) or not 0 <= j < len(nodes)):
+                raise ValueError("j must be an observed predictor-column index.")
+            j = int(j)
+            node = nodes[j]
+            targets = {j}
+            if intervention_type == "shift":
+                means_e[node] += m
+                sds_e[node] = np.sqrt(sds_e[node] ** 2 + v)
+            else:
+                do_values = {node: rng.normal(m, np.sqrt(v), size=n)}
+        z = _simulate(n, coeff, means_e, sds_e, order, do_values,
+                      functions=functions, rng=rng)
+        x, y = _split_target(z, target, hidden)
+        return InterventionData.from_environment_blocks(
+            {1: (x, y)}, Causals=truth, intervention_targets={1: targets}
+        )
+
+    return sample

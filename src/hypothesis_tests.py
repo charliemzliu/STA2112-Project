@@ -184,12 +184,19 @@ def invariant_prediction(
     max_size: int | None = None,
     compute_ci: bool = True,
     early_stop: bool | None = None,
+    candidate_sets: Iterable[Iterable[int]] | None = None,
 ) -> ICPResult:
     """Test candidate subsets and intersect non-rejected sets.
 
     max_size=None enumerates all 2**p subsets, as in the original paper.
     Restricting max_size can invalidate the coverage guarantee unless the
     true causal set is known to lie in the enumerated candidate family.
+
+    candidate_sets optionally restricts the search to an explicit family of
+    subsets (e.g. the surviving sets from an earlier A-ICP iteration). None
+    means all subsets up to max_size. An empty family means no tests, not all
+    subsets. Coverage requires that the true parent set has not been excluded.
+    search_complete refers to the supplied candidate family.
 
     early_stop defaults to True when compute_ci=False, and False otherwise.
     If enabled, accepting the empty set terminates the search because the
@@ -216,17 +223,32 @@ def invariant_prediction(
     accepted = []
     pvalues = {}
     regions = {}
-    for size in range(max_size + 1):
-        for S in combinations(range(data.p), size):
-            pvalue = tests[method](data, S)
-            pvalues[S] = pvalue
-            if pvalue >= alpha:
-                accepted.append(S)
-                if compute_ci:
-                    regions[S] = pooled_rectangular_ci(data, S, alpha)
-                if early_stop and not S and max_size > 0:
-                    return ICPResult(set(), accepted, pvalues, regions, True,
-                                     search_complete=False)
+    if candidate_sets is None:
+        candidates = (S for size in range(max_size + 1)
+                      for S in combinations(range(data.p), size))
+    else:
+        unique = set()
+        for S in candidate_sets:
+            S = tuple(S)
+            if any(not isinstance(j, (int, np.integer)) or
+                   isinstance(j, (bool, np.bool_)) for j in S):
+                raise ValueError("candidate_sets must contain integer indices.")
+            S = tuple(sorted(_subset(data, S)))
+            if len(S) > max_size:
+                raise ValueError("A candidate subset exceeds max_size.")
+            unique.add(S)
+        candidates = iter(sorted(unique, key=lambda S: (len(S), S)))
+
+    for S in candidates:
+        pvalue = tests[method](data, S)
+        pvalues[S] = pvalue
+        if pvalue >= alpha:
+            accepted.append(S)
+            if compute_ci:
+                regions[S] = pooled_rectangular_ci(data, S, alpha)
+            if early_stop and not S and max_size > 0:
+                return ICPResult(set(), accepted, pvalues, regions, True,
+                                 search_complete=False)
 
     selected = set.intersection(*(set(S) for S in accepted)) if accepted else set()
     return ICPResult(selected, accepted, pvalues, regions, bool(accepted))
