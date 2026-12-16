@@ -23,12 +23,18 @@ class AICPResult:
 
 def AICP(observational_data, simulator, *, policy="ER", T=10, alpha=0.05,
          method="I", adjust=True, prune=True, fallback="random",
-         policy_alpha=None, random_state=None, first_intervention=None):
+         policy_alpha=None, random_state=None, first_intervention=None,
+         pool_environments=True):
     """Run up to T interventions; simulator(j) returns one fresh environment.
 
     j is a predictor-column index. Use make_gaussian_environment_simulator
-    for our linear/nonlinear Gaussian SEMs. Each round preserves previous
-    samples and receives its own label even if a target is repeated.
+    for our linear/nonlinear Gaussian SEMs. With pool_environments=True
+    (default), repeated interventions on the same predictor are pooled into
+    one environment, assuming the intervention mechanism is unchanged.
+    The observational environment remains separate. Set pool_environments=False
+    to retain one environment per intervention, as in earlier experiments.
+    The E/ER screening test still compares the observational sample with the
+    latest intervention batch, not the pooled target environment.
     adjust=True applies the paper's alpha/T correction. Its nominal guarantee
     still requires validity of each test under adaptive sampling; Method II
     is approximate even without adaptivity. No causal truth is used to
@@ -74,6 +80,7 @@ def AICP(observational_data, simulator, *, policy="ER", T=10, alpha=0.05,
     obs_block = obs.get_environment(obs.E[0])
     blocks = {1: obs_block}
     targets = {1: set()}
+    target_env = {}  # predictor index -> first assigned environment label
 
     def build(blocks, targets):
         return InterventionData.from_environment_blocks(
@@ -100,8 +107,17 @@ def AICP(observational_data, simulator, *, policy="ER", T=10, alpha=0.05,
                 and new.intervention_targets[new.E[0]] != {j}):
             raise ValueError("Simulator intervention metadata does not match j.")
         block = new.get_environment(new.E[0])
-        blocks[t + 1] = block
-        targets[t + 1] = {j}
+        # Pool only repeated interventions on the same predictor. Keep each
+        # experimental round in history, regardless of environment labels.
+        label = target_env.setdefault(j, len(blocks) + 1) if pool_environments else t + 1
+        if label in blocks:
+            old_x, old_y = blocks[label]
+            new_x, new_y = block
+            blocks[label] = (np.vstack((old_x, new_x)),
+                             np.concatenate((old_y, new_y)))
+        else:
+            blocks[label] = block
+        targets[label] = {j}
         data = build(blocks, targets)
 
         result = invariant_prediction(
@@ -118,6 +134,9 @@ def AICP(observational_data, simulator, *, policy="ER", T=10, alpha=0.05,
 
         history.append({
             "iteration": t, "intervention": j,
+            "environment_label": label,
+            "n_environments": len(data.E),
+            "n_samples": data.n,
             "selected": selected.copy(), "accepted_sets": accepted.copy(),
             "stability_ratios": agent.ratios.copy(),
             "candidate_pool": agent.candidates.copy(),
